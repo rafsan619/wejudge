@@ -1,0 +1,182 @@
+// WeJudge - Institutional Virtual Judge
+// Prisma Schema for PostgreSQL
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Role {
+  STUDENT
+  INSTRUCTOR
+  ADMIN
+}
+
+enum SubmissionStatus {
+  PENDING
+  JUDGING
+  ACCEPTED
+  WRONG_ANSWER
+  TLE
+  MLE
+  RUNTIME_ERROR
+  COMPILATION_ERROR
+  ERROR
+}
+
+model User {
+  id            String       @id @default(cuid())
+  name          String?
+  email         String       @unique
+  emailVerified DateTime?
+  image         String?
+  password      String?
+  role          Role         @default(STUDENT)
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  // Relations
+  submissions   Submission[]
+  contests      Contest[]    @relation("InstructorContests")
+  enrollments   ContestEnrollment[]
+  accounts      Account[]
+  sessions      Session[]
+
+  // Linked OJ accounts
+  cfHandle      String?      // Codeforces handle
+  cfCookies     String?      @db.Text  // JSESSIONID cookie for scraping
+
+  @@map("users")
+}
+
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String?
+  access_token      String?
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String?
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@map("accounts")
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("sessions")
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+  @@map("verification_tokens")
+}
+
+model Problem {
+  id            String   @id @default(cuid())
+  title         String
+  externalOj    String   // e.g., "Codeforces", "LeetCode"
+  externalUrl   String   @unique
+  externalId    String?  // e.g., "1A", "two-sum"
+  description   String   @db.Text
+  timeLimit     String?
+  memoryLimit   String?
+  sampleInputs  String[] // Array of sample inputs
+  sampleOutputs String[] // Array of sample outputs
+  difficulty    String?
+  tags          String[]
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // Relations
+  submissions   Submission[]
+  contestProblems ContestProblem[]
+
+  @@map("problems")
+}
+
+model Contest {
+  id           String    @id @default(cuid())
+  title        String
+  description  String?   @db.Text
+  instructorId String
+  startTime    DateTime
+  endTime      DateTime
+  isPrivate    Boolean   @default(false)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  // Relations
+  instructor   User      @relation("InstructorContests", fields: [instructorId], references: [id])
+  problems     ContestProblem[]
+  enrollments  ContestEnrollment[]
+
+  @@map("contests")
+}
+
+model ContestProblem {
+  id        String  @id @default(cuid())
+  contestId String
+  problemId String
+  label     String? // e.g., "A", "B", "C"
+
+  contest   Contest @relation(fields: [contestId], references: [id], onDelete: Cascade)
+  problem   Problem @relation(fields: [problemId], references: [id], onDelete: Cascade)
+
+  @@unique([contestId, problemId])
+  @@map("contest_problems")
+}
+
+model ContestEnrollment {
+  id        String   @id @default(cuid())
+  userId    String
+  contestId String
+  enrolledAt DateTime @default(now())
+
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  contest Contest @relation(fields: [contestId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, contestId])
+  @@map("contest_enrollments")
+}
+
+model Submission {
+  id        String           @id @default(cuid())
+  userId    String
+  problemId String
+  code      String           @db.Text
+  language  String           // e.g., "cpp", "python", "java"
+  status    SubmissionStatus @default(PENDING)
+  runtime   String?
+  memory    String?
+  verdict   String?          // Raw verdict from the OJ
+  createdAt DateTime         @default(now())
+  updatedAt DateTime         @updatedAt
+
+  // Relations
+  user    User    @relation(fields: [userId], references: [id])
+  problem Problem @relation(fields: [problemId], references: [id])
+
+  @@map("submissions")
+}
