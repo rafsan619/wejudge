@@ -36,9 +36,13 @@ export default function LoginPage() {
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || "Registration failed");
-        // Auto login after registration
-        setIsRegister(false);
-        setError("");
+        const role = data?.user?.role;
+        if (role === "INSTRUCTOR" || role === "ADMIN") {
+          router.push("/dashboard/instructor");
+        } else {
+          router.push("/dashboard/student");
+        }
+        return;
       }
 
       // Login via credentials
@@ -56,8 +60,8 @@ export default function LoginPage() {
       } else {
         router.push("/dashboard/student");
       }
-    } catch (err: any) {
-      setError(err.message);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Request failed");
     } finally {
       setLoading(false);
     }

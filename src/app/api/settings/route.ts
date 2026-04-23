@@ -1,18 +1,31 @@
 import { prisma } from "@/lib/prisma";
 import { NextRequest } from "next/server";
+import type { Prisma } from "@/generated/prisma/client";
+import { resolveCurrentUserId } from "@/lib/current-user";
+
+function getErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : "Unknown error";
+}
 
 // GET /api/settings — fetch current user settings
 export async function GET() {
   try {
-    // TODO: Use actual session user
-    const user = await prisma.user.findFirst({
-      where: { email: "student@demo.com" },
+    const userId = await resolveCurrentUserId();
+    if (!userId) {
+      return Response.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
       select: {
         id: true,
         name: true,
         email: true,
         cfHandle: true,
         cfCookies: true,
+        cfSessionStatus: true,
+        cfLastVerifiedAt: true,
+        cfExpiresAt: true,
       },
     });
 
@@ -28,8 +41,8 @@ export async function GET() {
         hasCfCookies: !!user.cfCookies,
       },
     });
-  } catch (error: any) {
-    return Response.json({ error: error.message }, { status: 500 });
+  } catch (error: unknown) {
+    return Response.json({ error: getErrorMessage(error) }, { status: 500 });
   }
 }
 
@@ -39,54 +52,47 @@ export async function PUT(request: NextRequest) {
     const body = await request.json();
     const { cfHandle, cfCookies } = body;
 
-    // TODO: Use actual session user
-    const user = await prisma.user.findFirst({
-      where: { email: "student@demo.com" },
-    });
+    const userId = await resolveCurrentUserId();
+    if (!userId) {
+      return Response.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const user = await prisma.user.findUnique({ where: { id: userId } });
 
     if (!user) {
       return Response.json({ error: "User not found" }, { status: 404 });
     }
 
-    const updateData: any = {};
+    const updateData: Prisma.UserUpdateInput = {};
     if (cfHandle !== undefined) updateData.cfHandle = cfHandle;
-    if (cfCookies !== undefined) updateData.cfCookies = cfCookies;
+    if (cfCookies !== undefined) {
+      updateData.cfCookies = cfCookies;
+      if (cfCookies === null) {
+        updateData.cfPassword = null;
+        updateData.cfLogin = null;
+        updateData.cfSessionStatus = "DISCONNECTED";
+        updateData.cfLastVerifiedAt = null;
+        updateData.cfExpiresAt = null;
+      }
+    }
 
     const updated = await prisma.user.update({
       where: { id: user.id },
       data: updateData,
-      select: { id: true, cfHandle: true },
+      select: {
+        id: true,
+        cfHandle: true,
+        cfSessionStatus: true,
+        cfLastVerifiedAt: true,
+        cfExpiresAt: true,
+      },
     });
-
-    // If cookies were provided, verify them by making a test request
-    let verified = false;
-    if (cfCookies) {
-      try {
-        const testRes = await fetch("https://codeforces.com/profile", {
-          headers: {
-            Cookie: `JSESSIONID=${cfCookies}`,
-            "User-Agent":
-              "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
-          },
-          redirect: "manual",
-        });
-        // If we get a 200 (not redirected to login), cookies are valid
-        verified = testRes.status === 200;
-      } catch {
-        verified = false;
-      }
-    }
 
     return Response.json({
       user: updated,
-      verified,
-      message: cfCookies
-        ? verified
-          ? "Codeforces cookies verified and saved!"
-          : "Cookies saved but could not be verified (they may still work for scraping)."
-        : "Settings updated.",
+      message: cfCookies === null ? "Codeforces connection cleared." : "Settings updated.",
     });
-  } catch (error: any) {
-    return Response.json({ error: error.message }, { status: 500 });
+  } catch (error: unknown) {
+    return Response.json({ error: getErrorMessage(error) }, { status: 500 });
   }
 }

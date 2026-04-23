@@ -48,7 +48,12 @@ model User {
 
   // Linked OJ accounts
   cfHandle      String?      // Codeforces handle
-  cfCookies     String?      @db.Text  // JSESSIONID cookie for scraping
+  cfCookies     String?      @db.Text  // Encrypted full cookie header for scraping
+  cfLogin       String?      // Handle/email used for automated Codeforces login
+  cfPassword    String?      @db.Text  // Encrypted Codeforces password for auto-refresh
+  cfSessionStatus String?    @default("DISCONNECTED") // CONNECTED | EXPIRED | INVALID_CREDENTIALS | DISCONNECTED
+  cfLastVerifiedAt DateTime?
+  cfExpiresAt   DateTime?
 
   @@map("users")
 }

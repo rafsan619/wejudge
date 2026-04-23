@@ -1,13 +1,25 @@
-import { NextRequest } from "next/server";
+import { prisma } from "@/lib/prisma";
+import { resolveCurrentUserId } from "@/lib/current-user";
 
-export async function GET(request: NextRequest) {
-  // For MVP, return a mock user. In production, use NextAuth session
-  return Response.json({
-    user: {
-      id: "demo-user",
-      name: "Demo User",
-      email: "student@demo.com",
-      role: "STUDENT",
+export async function GET() {
+  const userId = await resolveCurrentUserId();
+  if (!userId) {
+    return Response.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: {
+      id: true,
+      name: true,
+      email: true,
+      role: true,
     },
   });
+
+  if (!user) {
+    return Response.json({ error: "User not found" }, { status: 404 });
+  }
+
+  return Response.json({ user });
 }

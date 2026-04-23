@@ -1,10 +1,28 @@
 import { prisma } from "@/lib/prisma";
 import { NextRequest } from "next/server";
+import {
+  decryptSecret,
+  encryptSecret,
+  getEstimatedSessionExpiry,
+  loginCodeforcesAndGetCookieHeader,
+  normalizeCookieHeader,
+  verifyCodeforcesCookieHeader,
+} from "@/lib/codeforces";
+import { resolveCurrentUserId } from "@/lib/current-user";
+
+function getErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : "Unknown error";
+}
 
 // POST /api/problems/scrape
 // Accepts a Codeforces or LeetCode URL and scrapes the problem
 export async function POST(request: NextRequest) {
   try {
+    const userId = await resolveCurrentUserId();
+    if (!userId) {
+      return Response.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
     const { url } = await request.json();
 
     if (!url) {
@@ -24,12 +42,48 @@ export async function POST(request: NextRequest) {
     // Load stored CF cookies for authenticated scraping
     let cfCookies: string | null = null;
     try {
-      const user = await prisma.user.findFirst({
-        where: { cfCookies: { not: null } },
-        select: { cfCookies: true },
-        orderBy: { updatedAt: "desc" },
+      const user = await prisma.user.findUnique({
+        where: { id: userId },
+        select: {
+          id: true,
+          cfCookies: true,
+          cfLogin: true,
+          cfPassword: true,
+        },
       });
-      cfCookies = user?.cfCookies || null;
+
+      const decryptedCookies = decryptSecret(user?.cfCookies);
+      if (decryptedCookies && (await verifyCodeforcesCookieHeader(decryptedCookies))) {
+        cfCookies = decryptedCookies;
+      } else if (user?.cfLogin && user.cfPassword) {
+        const password = decryptSecret(user.cfPassword);
+        if (password) {
+          try {
+            const refreshedCookies = await loginCodeforcesAndGetCookieHeader(user.cfLogin, password);
+            const now = new Date();
+            const expiresAt = getEstimatedSessionExpiry();
+            await prisma.user.update({
+              where: { id: user.id },
+              data: {
+                cfCookies: encryptSecret(refreshedCookies),
+                cfSessionStatus: "CONNECTED",
+                cfLastVerifiedAt: now,
+                cfExpiresAt: expiresAt,
+              },
+            });
+            cfCookies = refreshedCookies;
+          } catch {
+            await prisma.user.update({
+              where: { id: user.id },
+              data: {
+                cfSessionStatus: "EXPIRED",
+                cfLastVerifiedAt: new Date(),
+                cfExpiresAt: null,
+              },
+            });
+          }
+        }
+      }
     } catch { /* ignore */ }
 
     if (url.includes("codeforces.com")) {
@@ -46,9 +100,9 @@ export async function POST(request: NextRequest) {
     });
 
     return Response.json({ problem, message: "Problem scraped successfully" });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Scrape error:", error);
-    return Response.json({ error: error.message || "Scraping failed" }, { status: 500 });
+    return Response.json({ error: getErrorMessage(error) || "Scraping failed" }, { status: 500 });
   }
 }
 
@@ -71,8 +125,13 @@ async function scrapeCodeforces(url: string, cfCookies: string | null = null) {
     );
     const apiData = await apiRes.json();
     if (apiData.status === "OK") {
-      const problems = apiData.result?.problems || [];
-      const prob = problems.find((p: any) => p.index === problemLetter);
+      const problems = (apiData.result?.problems || []) as Array<{
+        index?: string;
+        name?: string;
+        tags?: string[];
+        rating?: number;
+      }>;
+      const prob = problems.find((p) => p.index === problemLetter);
       if (prob) {
         apiName = prob.name || "";
         apiTags = prob.tags || [];
@@ -99,7 +158,7 @@ async function scrapeCodeforces(url: string, cfCookies: string | null = null) {
     };
     // If we have stored CF cookies, include them
     if (cfCookies) {
-      fetchHeaders.Cookie = `JSESSIONID=${cfCookies}`;
+      fetchHeaders.Cookie = normalizeCookieHeader(cfCookies);
     }
     const res = await fetch(url, { headers: fetchHeaders });
 
@@ -148,8 +207,8 @@ async function scrapeCodeforces(url: string, cfCookies: string | null = null) {
         sampleOutputs.push(m[1].replace(/<br\s*\/?>/g, "\n").replace(/<[^>]*>/g, "").trim());
       }
     }
-  } catch (err: any) {
-    console.warn("HTML scrape failed (will use API data):", err.message);
+  } catch (err: unknown) {
+    console.warn("HTML scrape failed (will use API data):", getErrorMessage(err));
   }
 
   // Build the title
@@ -250,9 +309,9 @@ async function scrapeLeetCode(url: string) {
       sampleInputs: q.sampleTestCase ? [q.sampleTestCase] : [],
       sampleOutputs: [],
       difficulty: q.difficulty || null,
-      tags: (q.topicTags || []).map((t: any) => t.name),
+      tags: (q.topicTags || []).map((t: { name?: string }) => t.name || "").filter(Boolean),
     };
-  } catch (err: any) {
-    throw new Error(`Failed to scrape LeetCode: ${err.message}`);
+  } catch (err: unknown) {
+    throw new Error(`Failed to scrape LeetCode: ${getErrorMessage(err)}`);
   }
 }
